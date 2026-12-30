@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.153";
+static NSString *const kGCVersion     = @"0.9.154";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -7457,16 +7457,21 @@ static void GCKillMapTypeButton(UIWindow *win) {
         //   放到 45%~95%，再用「胶囊矩形」把「我的位置 / 路线」保护起来：
         //   它们都住在 CachedRight 的 44×88 里，与它相交就不动。
         BOOL protectedRect = NO;
+        BOOL anchorLive = NO;
         for (UIView *pin in @[CachedRight ?: (id)[NSNull null], CachedRoute ?: (id)[NSNull null],
                               CachedLiteGroup ?: (id)[NSNull null]]) {
             if (![pin isKindOfClass:UIView.class]) continue;
             UIView *pv = (UIView *)pin;
             if (!pv.window) continue;
+            anchorLive = YES;
             CGRect pr = [pv convertRect:pv.bounds toView:win];
             if (CGRectIsEmpty(pr)) continue;
             if (CGRectIntersectsRect(CGRectInset(r, -2, -2), pr)) { protectedRect = YES; break; }
         }
-        BOOL bySlot = square && !protectedRect && midx > W * 0.70 && midy > H * 0.45 && midy < H * 0.95;
+        // 0.9.154（A30）：切前台/胶囊重建的那 1.5 秒里缓存锚点不在（window=nil 或 weak 已清）
+        //   ⇒ protectedRect 恒 NO ⇒ bySlot 把「我的位置 / 路线」两个 44×44 当 2D/3D 藏掉
+        //   → 右下一块空白（老大截图 photo_645C85A3）。没有活锚点就不做几何兜底。
+        BOOL bySlot = square && anchorLive && !protectedRect && midx > W * 0.70 && midy > H * 0.45 && midy < H * 0.95;
         // ③ 罗盘与 2D/3D 是**同一个视图**（老大：点定位切图时它从上左飞过来）。
         //    所以规则不是「右边才藏」，而是「只许待在左上角罗盘位」：
         //      · 在罗盘位（左列 + 顶部带）⇒ 保持可见，但关掉交互、藏掉 2D/3D 文字层
