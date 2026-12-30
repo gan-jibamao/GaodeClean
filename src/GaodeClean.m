@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.157";
+static NSString *const kGCVersion     = @"0.9.158";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -7510,28 +7510,60 @@ static void GCKillMapTypeButton(UIWindow *win) {
 static char GCTapCatcherKey;
 static __weak UIView *GCTapTabA, *GCTapTabB, *GCTapSearchView, *GCTapActiveView;
 
+// 0.9.158（A33）：方案 C「水波纹」—— 按下从圆心扩出一圈蓝色涟漪淡出，
+//   按钮同时缩到 0.93；松手 0.93 → 1.03 → 1.0（0.30s ease-out）。
+static void GCTapAnimRipple(UIView *v) {
+    UIWindow *win = v.window;
+    if (!win) return;
+    CGRect r = [v convertRect:v.bounds toView:win];
+    CGFloat d = MIN(r.size.width, r.size.height);
+    if (d < 20) d = 54;
+    CALayer *rl = [CALayer layer];
+    rl.bounds = CGRectMake(0, 0, d, d);
+    rl.position = CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r));
+    rl.cornerRadius = d * 0.5f;
+    rl.backgroundColor = [UIColor colorWithRed:0.1843 green:0.4196 blue:1.0 alpha:0.22].CGColor;
+    rl.opacity = 0;                     // 模型值 0；动画把表现层从 0.9 带到 0
+    rl.zPosition = 1000;
+    [win.layer addSublayer:rl];         // 挂 window：圆钮带 mask，挂自己会被裁掉
+
+    CABasicAnimation *sc = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    sc.fromValue = @0.6;
+    sc.toValue = @1.9;
+    sc.duration = 0.5;
+    sc.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [rl addAnimation:sc forKey:@"gcRippleScale"];
+    CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    op.fromValue = @0.9;
+    op.toValue = @0.0;
+    op.duration = 0.5;
+    op.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    [rl addAnimation:op forKey:@"gcRippleAlpha"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [rl removeFromSuperlayer]; });
+}
+
 static void GCTapAnimBounce(UIView *v, BOOL down) {
     if (!v || !v.layer) return;
     CALayer *l = v.layer;
     if (down) {
+        GCTapAnimRipple(v);
         CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         a.fromValue = @1.0;
-        a.toValue = @0.86;
+        a.toValue = @0.93;
         a.duration = 0.08;
         a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
         a.fillMode = kCAFillModeForwards;
         a.removedOnCompletion = NO;
         [l addAnimation:a forKey:@"gcTapAnim"];
     } else {
-        CASpringAnimation *spr = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
-        spr.fromValue = @0.86;
-        spr.toValue = @1.0;
-        spr.mass = 1.0;
-        spr.stiffness = 260;
-        spr.damping = 20;
-        spr.duration = spr.settlingDuration;
-        spr.removedOnCompletion = YES;
-        [l addAnimation:spr forKey:@"gcTapAnim"];
+        CAKeyframeAnimation *k = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+        k.values = @[@0.93, @1.03, @1.0];
+        k.keyTimes = @[@0.0, @0.45, @1.0];
+        k.duration = 0.30;
+        k.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        k.removedOnCompletion = YES;
+        [l addAnimation:k forKey:@"gcTapAnim"];
     }
 }
 
