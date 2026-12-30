@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.156";
+static NSString *const kGCVersion     = @"0.9.157";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -3324,7 +3324,14 @@ static void GCStyleHookContainerPos(Class rc) {
 static void GCStyleHookSetPos(Class rc) {
     if (!rc) return;
     NSString *nm25 = NSStringFromClass(rc);   // trial25：与容器钩子共用登记表
-    if (nm25) [GCStylePosHookedClasses() addObject:nm25];
+    // ★0.9.157（A32）：**真正去重** —— 原代码只 add 不查。GCStylePinWidgetsInner 每拍都调
+    //   本函数 ⇒ 每次都在 setFrame:/setCenter: 外面再包一层块（新块 captured 的 o = 上一层的块）
+    //   ⇒ 链深随运行时间线性涨 → 一调 setFrame: 就一路递归到栈溢出。
+    //   三份 .ips 同一个死法：0.9.151（iPhone16,2 19:31）、0.9.153（iPhone16,2 21:45）、
+    //   0.9.156（iPhone15,2 22:20，本机复现跑 140s 就崩）；511 帧全在 GaodeClean，
+    //   块尾 bl 的正是 GCStylePinOne。
+    if (!nm25 || [GCStylePosHookedClasses() containsObject:nm25]) return;
+    [GCStylePosHookedClasses() addObject:nm25];
     Method mf = class_getInstanceMethod(rc, @selector(setFrame:));
     if (mf) {
         IMP o = method_getImplementation(mf);
