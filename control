@@ -1,8 +1,8 @@
 Package: com.jibamao.gaodeclean
-Name: GaodeClean 高德精简
-Version: 0.9.158
+Name: GaodeClean
+Version: 0.9.159
 Architecture: iphoneos-arm64
-Description: 高德精简，无设置
+Description: 高德地图界面精简，无设置
 Maintainer: jibamao
 Author: jibamao
 Section: jibamao-Tweaks
