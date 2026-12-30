@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.154";
+static NSString *const kGCVersion     = @"0.9.155";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -1012,7 +1012,8 @@ static NSMutableDictionary<NSString *, NSNumber *> *AjxCache;  // 0.7.2：类名
 static void InstallSplashAdGuard(void);
 static void SplashAdTick(void);
 static void SweepTopBannerAds(void);      // 0.9.99（A4）：顶部横幅广告常驻扫描
-static void GCKillMapTypeButton(UIWindow *win);   // 0.9.144（A22）：右侧 2D/3D 钮
+static void GCKillMapTypeButton(UIWindow *win);
+static void GCInstallTapAnimations(UIWindow *win);   // 0.9.155（A31）：底栏三钮点击动画   // 0.9.144（A22）：右侧 2D/3D 钮
 static void ArmTopBannerSweep(void);      // 0.9.99（A4）：事件驱动的即时扫描
 #ifdef GAODECLEAN_PROBE
 static void GCBannerProbeDump(const char *reason);   // 0.9.99（A5）：顶部带视图树取证
@@ -1821,6 +1822,7 @@ static void Schedule(void) {
         //   实测一趟 BFS 只走 82~560 个节点，5Hz 的开销可以忽略。
         SweepTopBannerAds();
         GCKillMapTypeButton(GCAnyMainWindow());   // 0.9.148：每拍都跑，飞行第一帧就判
+        GCInstallTapAnimations(GCAnyMainWindow());   // 0.9.155（A31）：底栏三钮的点击动画（已装的跳过）
 #ifdef GAODECLEAN_PROBE
         // 0.9.99（A5）：0.8s / 2s / 5s / 10s / 20s / 40s 各取证一次顶部带视图树
         {
@@ -7484,6 +7486,91 @@ static void GCKillMapTypeButton(UIWindow *win) {
             if (nMT < 8) { nMT++; P7Note(@"MAPTYPE %@ %@ f=%@", byClass ? @"cls" : @"slot", cn,
                                           NSStringFromCGRect(r)); }
 #endif
+        }
+    }
+}
+
+// ── 0.9.155（A31）：底栏三钮（首页 / 搜索 / 我的）点击动画 ──────────────────
+//   真机 17.7.1 视图树：
+//     · 首页/我的 = WINTabBarItem {94,771,84,54} / {214,771,84,54}（圆钮在中心 54×54）
+//     · 搜索     = WINQuickSearchBarV2 → UIVisualEffectView {170,771,54,54}
+//   只往 layer 上挂 CA 动画（transform.scale：按下 1→0.86，松手弹簧回 1.0），
+//   不改 view.frame / model transform —— 底栏钉位逻辑（GCTabItemPinX 等）照常。
+//   按压信号用 UILongPressGestureRecognizer(minimumPressDuration=0)：
+//   cancelsTouchesInView=NO，只当「按下 / 抬起」用，不抢 app 自己的点击。
+static char GCTapAnimKey;
+
+@interface GCTapAnimTarget : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIView *targetView;
+@end
+
+@implementation GCTapAnimTarget
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (void)fire:(UILongPressGestureRecognizer *)g {
+    UIView *v = self.targetView;
+    if (!v || !v.layer) return;
+    CALayer *l = v.layer;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        a.fromValue = @1.0;
+        a.toValue = @0.86;
+        a.duration = 0.08;
+        a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        a.fillMode = kCAFillModeForwards;
+        a.removedOnCompletion = NO;
+        [l addAnimation:a forKey:@"gcTapAnim"];
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled ||
+               g.state == UIGestureRecognizerStateFailed) {
+        CASpringAnimation *spr = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+        spr.fromValue = @0.86;
+        spr.toValue = @1.0;
+        spr.mass = 1.0;
+        spr.stiffness = 260;
+        spr.damping = 20;
+        spr.duration = spr.settlingDuration;
+        spr.removedOnCompletion = YES;
+        [l addAnimation:spr forKey:@"gcTapAnim"];
+    }
+}
+@end
+
+static void GCTapAnimAttach(UIView *v) {
+    if (!v) return;
+    if (objc_getAssociatedObject(v, &GCTapAnimKey)) return;   // 已装过
+    GCTapAnimTarget *t = [GCTapAnimTarget new];
+    t.targetView = v;
+    UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:t action:@selector(fire:)];
+    g.minimumPressDuration = 0.0;
+    g.allowableMovement = 30;
+    g.cancelsTouchesInView = NO;
+    g.delaysTouchesBegan = NO;
+    g.delaysTouchesEnded = NO;
+    g.delegate = t;
+    [v addGestureRecognizer:g];
+    objc_setAssociatedObject(v, &GCTapAnimKey, @[g, t], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void GCInstallTapAnimations(UIWindow *win) {
+    if (!win) return;
+    static Class tabItemCls, qsbCls;
+    if (!tabItemCls) tabItemCls = NSClassFromString(GCStrAt(149));   // WINTabBarItem
+    if (!qsbCls) qsbCls = NSClassFromString(GCStrAt(269));           // WINQuickSearchBarV2
+    if (!tabItemCls && !qsbCls) return;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:win];
+    for (NSUInteger i = 0; i < q.count && q.count < 900; i++) {
+        UIView *v = q[i];
+        [q addObjectsFromArray:v.subviews];
+        Class c = v.class;
+        if (tabItemCls && (c == tabItemCls || [c isSubclassOfClass:tabItemCls])) {
+            GCTapAnimAttach(v);
+        } else if (qsbCls && (c == qsbCls || [c isSubclassOfClass:qsbCls])) {
+            for (UIView *sub in v.subviews) {
+                if (![sub isKindOfClass:UIVisualEffectView.class]) continue;
+                CGSize sz = sub.bounds.size;
+                if (sz.width >= 40 && sz.width <= 70 && sz.height >= 40 && sz.height <= 70)
+                    GCTapAnimAttach(sub);
+            }
         }
     }
 }
