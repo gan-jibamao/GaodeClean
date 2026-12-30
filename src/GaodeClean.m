@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.151";
+static NSString *const kGCVersion     = @"0.9.152";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -1503,11 +1503,22 @@ static void CleanPage(UIView *page, BOOL full) {
     UIView *anchor = nil, *peer = nil;
     CGFloat boundary = 0;
     if (kind == 3) {
+        // ★0.9.152（A28）：高德 17.7.1「我的」页改版 —— 旧锚点「足迹」卡被删，
+        //   页头下面是「2026年度出行报告」大卡（探针 gcprobe3 实测 cell {{0,187},{393,173}}，
+        //   卡体 188..345，卡内标签「2026年度出行报告」{{53,309},{227,17}}）。
+        //   旧锚点匹配不到 ⇒ 整页裁剪失效（老大截图 photo_88168ECE / photo_AF11C199）。
+        //   新锚点词「年度出行报告」；卡内祖先里 140..200 高的那层（157）才是整张卡，
+        //   103 高那层只是卡片上半的图 —— 沿用 70 起会把边界切在卡片中间（299）。
         for (UIView *node in nodes) {
-            if (!Visible(node) || ![NodeText(node) containsString:GCStrAt(29)] || node.bounds.size.height > 80) continue;
+            if (!Visible(node) || node.bounds.size.height > 80) continue;
+            NSString *text = NodeText(node);
+            BOOL legacy = [text containsString:GCStrAt(29)];
+            BOOL report = [text containsString:GCStrAt(297)];
+            if (!legacy && !report) continue;
+            CGFloat minH = report ? 140 : 70;
             for (UIView *card = node.superview; card && card != page; card = card.superview) {
                 CGRect rect = [card convertRect:card.bounds toView:page];
-                if (rect.size.width >= page.bounds.size.width * 0.75 && rect.size.height >= 70 && rect.size.height <= 200) {
+                if (rect.size.width >= page.bounds.size.width * 0.75 && rect.size.height >= minH && rect.size.height <= 200) {
                     anchor = peer = node;
                     boundary = CGRectGetMaxY(rect) + 8;
                     break;
