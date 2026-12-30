@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.155";
+static NSString *const kGCVersion     = @"0.9.156";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -7496,21 +7496,17 @@ static void GCKillMapTypeButton(UIWindow *win) {
 //     · 搜索     = WINQuickSearchBarV2 → UIVisualEffectView {170,771,54,54}
 //   只往 layer 上挂 CA 动画（transform.scale：按下 1→0.86，松手弹簧回 1.0），
 //   不改 view.frame / model transform —— 底栏钉位逻辑（GCTabItemPinX 等）照常。
-//   按压信号用 UILongPressGestureRecognizer(minimumPressDuration=0)：
-//   cancelsTouchesInView=NO，只当「按下 / 抬起」用，不抢 app 自己的点击。
-static char GCTapAnimKey;
+//   ★0.9.156：0.9.155 把手势挂在 WINTabBarItem 自身 —— 没反应，长按 1.8s 图标没缩
+//   （16×18 → 16×18）。该视图大概率 userInteractionEnabled=NO，收不到手势。
+//   改成**窗级** UILongPressGestureRecognizer(minimumPressDuration=0,
+//   cancelsTouchesInView=NO) + 按落点判定三钮矩形；不依赖目标视图可交互。
+static char GCTapCatcherKey;
+static __weak UIView *GCTapTabA, *GCTapTabB, *GCTapSearchView, *GCTapActiveView;
 
-@interface GCTapAnimTarget : NSObject <UIGestureRecognizerDelegate>
-@property (nonatomic, weak) UIView *targetView;
-@end
-
-@implementation GCTapAnimTarget
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
-- (void)fire:(UILongPressGestureRecognizer *)g {
-    UIView *v = self.targetView;
+static void GCTapAnimBounce(UIView *v, BOOL down) {
     if (!v || !v.layer) return;
     CALayer *l = v.layer;
-    if (g.state == UIGestureRecognizerStateBegan) {
+    if (down) {
         CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
         a.fromValue = @1.0;
         a.toValue = @0.86;
@@ -7519,9 +7515,7 @@ static char GCTapAnimKey;
         a.fillMode = kCAFillModeForwards;
         a.removedOnCompletion = NO;
         [l addAnimation:a forKey:@"gcTapAnim"];
-    } else if (g.state == UIGestureRecognizerStateEnded ||
-               g.state == UIGestureRecognizerStateCancelled ||
-               g.state == UIGestureRecognizerStateFailed) {
+    } else {
         CASpringAnimation *spr = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
         spr.fromValue = @0.86;
         spr.toValue = @1.0;
@@ -7533,23 +7527,34 @@ static char GCTapAnimKey;
         [l addAnimation:spr forKey:@"gcTapAnim"];
     }
 }
+
+@interface GCTapAnimCatcher : NSObject <UIGestureRecognizerDelegate>
 @end
 
-static void GCTapAnimAttach(UIView *v) {
-    if (!v) return;
-    if (objc_getAssociatedObject(v, &GCTapAnimKey)) return;   // 已装过
-    GCTapAnimTarget *t = [GCTapAnimTarget new];
-    t.targetView = v;
-    UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:t action:@selector(fire:)];
-    g.minimumPressDuration = 0.0;
-    g.allowableMovement = 30;
-    g.cancelsTouchesInView = NO;
-    g.delaysTouchesBegan = NO;
-    g.delaysTouchesEnded = NO;
-    g.delegate = t;
-    [v addGestureRecognizer:g];
-    objc_setAssociatedObject(v, &GCTapAnimKey, @[g, t], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+@implementation GCTapAnimCatcher
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other { return YES; }
+- (void)fire:(UILongPressGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {
+        UIView *w = g.view;
+        if (!w) return;
+        CGPoint p = [g locationInView:w];
+        UIView *hit = nil;
+        for (UIView *cand in @[GCTapTabA ?: (id)[NSNull null], GCTapTabB ?: (id)[NSNull null],
+                               GCTapSearchView ?: (id)[NSNull null]]) {
+            if (![cand isKindOfClass:UIView.class]) continue;
+            UIView *v = (UIView *)cand;
+            if (!v.window) continue;
+            CGRect r = [v convertRect:v.bounds toView:w];
+            if (CGRectContainsPoint(r, p)) { hit = v; break; }
+        }
+        if (hit) { GCTapActiveView = hit; GCTapAnimBounce(hit, YES); }
+    } else if (g.state == UIGestureRecognizerStateEnded ||
+               g.state == UIGestureRecognizerStateCancelled ||
+               g.state == UIGestureRecognizerStateFailed) {
+        if (GCTapActiveView) { GCTapAnimBounce(GCTapActiveView, NO); GCTapActiveView = nil; }
+    }
 }
+@end
 
 static void GCInstallTapAnimations(UIWindow *win) {
     if (!win) return;
@@ -7558,20 +7563,36 @@ static void GCInstallTapAnimations(UIWindow *win) {
     if (!qsbCls) qsbCls = NSClassFromString(GCStrAt(269));           // WINQuickSearchBarV2
     if (!tabItemCls && !qsbCls) return;
     NSMutableArray *q = [NSMutableArray arrayWithObject:win];
+    NSMutableArray *tabs = [NSMutableArray array];
+    UIView *search = nil;
     for (NSUInteger i = 0; i < q.count && q.count < 900; i++) {
         UIView *v = q[i];
         [q addObjectsFromArray:v.subviews];
         Class c = v.class;
         if (tabItemCls && (c == tabItemCls || [c isSubclassOfClass:tabItemCls])) {
-            GCTapAnimAttach(v);
+            if (tabs.count < 2) [tabs addObject:v];
         } else if (qsbCls && (c == qsbCls || [c isSubclassOfClass:qsbCls])) {
             for (UIView *sub in v.subviews) {
                 if (![sub isKindOfClass:UIVisualEffectView.class]) continue;
                 CGSize sz = sub.bounds.size;
-                if (sz.width >= 40 && sz.width <= 70 && sz.height >= 40 && sz.height <= 70)
-                    GCTapAnimAttach(sub);
+                if (sz.width >= 40 && sz.width <= 70 && sz.height >= 40 && sz.height <= 70) { search = sub; break; }
             }
         }
+    }
+    if (tabs.count > 0) GCTapTabA = tabs[0];
+    if (tabs.count > 1) GCTapTabB = tabs[1];
+    if (search) GCTapSearchView = search;
+    if (!objc_getAssociatedObject(win, &GCTapCatcherKey)) {
+        GCTapAnimCatcher *c = [GCTapAnimCatcher new];
+        UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:c action:@selector(fire:)];
+        g.minimumPressDuration = 0.0;
+        g.allowableMovement = 40;
+        g.cancelsTouchesInView = NO;
+        g.delaysTouchesBegan = NO;
+        g.delaysTouchesEnded = NO;
+        g.delegate = c;
+        [win addGestureRecognizer:g];
+        objc_setAssociatedObject(win, &GCTapCatcherKey, @[g, c], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
