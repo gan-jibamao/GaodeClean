@@ -18,7 +18,7 @@
 // ---- jibamao 个人标识（编译进 dylib，可用 strings 核对）----
 static NSString *const kGCAuthor      = @"jibamao";
 static NSString *const kGCRepo        = @"https://gan-jibamao.github.io/";
-static NSString *const kGCVersion     = @"0.9.152";
+static NSString *const kGCVersion     = @"0.9.153";
 
 // 0.9.18（A1）：底边间隙**按控件分开**，对表原生（搜索栏白底顶边 = 702.6pt）
 //   车机钮（连接车机 · WINDeviceInterconnectWidget）：原生底 652 → 间隙 50.6 → 取 50
@@ -7485,6 +7485,19 @@ static void GCKillMapTypeButton(UIWindow *win) {
 
 
 // 0.9.148（A24）：罗盘/2D 位移的第一帧就判 —— 每拍 200ms 太慢，飞行会露出来。
+// 0.9.153（A29）：修 iOS 17.3.1 闪退（shared-5AA7944F…ips）
+//   · 现场：主线程 511 帧全在 GaodeClean.dylib，同一地址反复 →
+//     setFrame: 钩子块自递归，把 1MB 栈写穿（fault 落在 STACK GUARD）。
+//   · 类清单里除高德的 WINCompassView / WINPermanentCompassView 外，还有
+//     MapKit 的 MKCompassView / MKCompassButton（ui=1，被 containsString 一起选中）。
+//     系统类的 setFrame: 路径不可控 ⇒ 只钩高德自家 WIN* 类。
+//   · 再加两道保险：同一 (类,选择器) 只装一次；块内线程局部深度 > 3 直接熔断。
+static _Thread_local int GCCompassHookDepth;
+static NSMutableSet<NSString *> *GCCompassHooked(void) {
+    static NSMutableSet *s; static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [NSMutableSet set]; });
+    return s;
+}
 static void GCInstallCompassMoveHooks(void) {
     int n = objc_getClassList(NULL, 0);
     if (n <= 0) return;
@@ -7492,14 +7505,19 @@ static void GCInstallCompassMoveHooks(void) {
     if (!buf) return;
     n = objc_getClassList(buf, n);
     NSString *needle = GCStrAt(296);          // "Compass"
+    NSString *winPrefix = GCStrAt(298);       // "WIN"（高德自家类前缀）
     for (int i = 0; i < n; i++) {
         Class c = buf[i];
         NSString *cn = NSStringFromClass(c);
         if (!cn.length || ![cn containsString:needle]) continue;
+        if (![cn hasPrefix:winPrefix]) continue;           // 0.9.153：不碰系统类
         if (![(id)c isSubclassOfClass:UIView.class]) continue;
         HookVoid(cn, GCStrAt(123), ^(UIView *v) { GCCompassFixOne(v); });          // didMoveToWindow
         HookVoid(cn, GCStrAt(91),  ^(UIView *v) { GCCompassFixOne(v); });          // layoutSubviews
         for (NSString *selName in @[@"setFrame:", @"setCenter:"]) {
+            NSString *key = [NSString stringWithFormat:@"%@.%@", cn, selName];
+            if ([GCCompassHooked() containsObject:key]) continue;   // 0.9.153：只装一次
+            [GCCompassHooked() addObject:key];
             SEL sel = NSSelectorFromString(selName);
             Method m = class_getInstanceMethod(c, sel);
             if (!m) continue;
@@ -7507,13 +7525,19 @@ static void GCInstallCompassMoveHooks(void) {
             const char *t = method_getTypeEncoding(m);
             if ([selName isEqualToString:@"setFrame:"]) {
                 Replace(c, sel, imp_implementationWithBlock(^(UIView *self, CGRect f) {
+                    if (GCCompassHookDepth >= 3) return;        // 0.9.153：递归熔断
+                    GCCompassHookDepth++;
                     ((void (*)(id, SEL, CGRect))o)(self, sel, f);
                     GCCompassFixOne(self);
+                    GCCompassHookDepth--;
                 }), t);
             } else {
                 Replace(c, sel, imp_implementationWithBlock(^(UIView *self, CGPoint pt) {
+                    if (GCCompassHookDepth >= 3) return;
+                    GCCompassHookDepth++;
                     ((void (*)(id, SEL, CGPoint))o)(self, sel, pt);
                     GCCompassFixOne(self);
+                    GCCompassHookDepth--;
                 }), t);
             }
         }
